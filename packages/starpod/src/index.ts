@@ -188,9 +188,31 @@ export default function starpod(
   const starpodConfig = validateStarpodConfig(config);
   let projectRoot: URL;
 
+  // The sitemap integration is driven from starpod's own hooks instead of
+  // being added through updateConfig(). Integrations added that way are
+  // queued after the Vercel adapter's "copy static files" integration, so
+  // sitemap-*.xml was written to dist/ after it had been copied to
+  // .vercel/output/static and /sitemap-index.xml 404'd in production.
+  // starpod's build:done runs before that copy.
+  const sitemapIntegration = sitemap({
+    filter: (page) => {
+      const pathname = new URL(page).pathname;
+      // Exclude episode number pages and only include slug pages.
+      return !/^\/\d+\/?$/.test(pathname);
+    }
+  });
+  const sitemapHooks = sitemapIntegration.hooks as Record<
+    string,
+    ((options: unknown) => void | Promise<void>) | undefined
+  >;
+
   return {
     name: 'starpod',
     hooks: {
+      'astro:routes:resolved': (options) =>
+        sitemapHooks['astro:routes:resolved']?.(options),
+      'astro:config:done': (options) =>
+        sitemapHooks['astro:config:done']?.(options),
       'astro:config:setup': ({ config, injectRoute, updateConfig }) => {
         projectRoot = config.root;
 
@@ -236,13 +258,6 @@ export default function starpod(
               // installed as a dependency. Exclude everything else but keep
               // starpod's sources in the Preact JSX transform.
               exclude: [/node_modules(?!.*[\\/]starpod[\\/])/]
-            }),
-            sitemap({
-              filter: (page) => {
-                const pathname = new URL(page).pathname;
-                // Exclude episode number pages and only include slug pages.
-                return !/^\/\d+\/?$/.test(pathname);
-              }
             })
           ],
           markdown: {
@@ -263,7 +278,9 @@ export default function starpod(
           }
         });
       },
-      'astro:build:done': ({ dir, assets }) => {
+      'astro:build:done': async (options) => {
+        const { dir, assets } = options;
+        await sitemapHooks['astro:build:done']?.(options);
         // Injects `Accept: text/markdown` content-negotiation routes into the
         // Vercel build output. No-ops for other adapters. The adapter runs
         // first in astro:build:done (Astro unshifts it), so config.json exists
